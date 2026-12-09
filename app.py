@@ -26,9 +26,16 @@ except ImportError:  # The dashboard still works; install requirements for autom
     st_autorefresh = None
 from src.atomic_files import atomic_output_path
 from src.sjc_prices import (
+    auto_save_live_sjc_quote,
     international_equivalent_vnd_per_luong,
     quote_comparison,
     validate_sjc_quotes,
+)
+from src.price_alerts import (
+    alert_send_key,
+    evaluate_price_alerts,
+    format_price_alert_message,
+    pending_alert_sends,
 )
 from src.news_sentiment import (
     NewsFetchError,
@@ -357,10 +364,113 @@ telegram_min_confidence = st.sidebar.slider(
 )
 st.sidebar.caption("Chỉ gửi khi bạn chủ động bấm nút; ứng dụng không tự gửi tin.")
 
+st.sidebar.subheader("Cảnh báo giá theo ngưỡng")
+st.sidebar.caption(
+    "Đặt ngưỡng 0 nghĩa là tắt ngưỡng đó. Cảnh báo hiện nổi bật ở "
+    "Tab 1 (GC=F) và Tab 4 (SJC) ngay khi giá vượt ngưỡng."
+)
+alert_gold_upper = st.sidebar.number_input(
+    "GC=F vượt lên trên (USD/oz)", min_value=0.0, value=0.0, step=10.0,
+    key='alert_gold_upper',
+)
+alert_gold_lower = st.sidebar.number_input(
+    "GC=F giảm xuống dưới (USD/oz)", min_value=0.0, value=0.0, step=10.0,
+    key='alert_gold_lower',
+)
+alert_sjc_upper = st.sidebar.number_input(
+    "SJC bán ra vượt lên trên (₫/lượng)", min_value=0.0, value=0.0,
+    step=500_000.0, format="%.0f", key='alert_sjc_upper',
+)
+alert_sjc_lower = st.sidebar.number_input(
+    "SJC bán ra giảm xuống dưới (₫/lượng)", min_value=0.0, value=0.0,
+    step=500_000.0, format="%.0f", key='alert_sjc_lower',
+)
+alert_telegram_enabled = st.sidebar.checkbox(
+    "Gửi cảnh báo giá qua Telegram khi vượt ngưỡng",
+    value=False,
+    key='alert_telegram_enabled',
+    help=(
+        "Mặc định tắt. Chỉ khi bạn bật ô này, ứng dụng mới gửi "
+        "Telegram lúc giá vừa vượt ngưỡng — tối đa 1 lần mỗi "
+        "ngưỡng mỗi ngày, không gửi lặp khi trang tự làm mới."
+    ),
+)
+
+
+def _active_price_alerts(gold_price=None, sjc_sell=None):
+    return evaluate_price_alerts(
+        gold_price=gold_price,
+        gold_upper=alert_gold_upper or None,
+        gold_lower=alert_gold_lower or None,
+        sjc_sell=sjc_sell,
+        sjc_upper=alert_sjc_upper or None,
+        sjc_lower=alert_sjc_lower or None,
+    )
+
+
+def _maybe_send_price_alerts(alerts):
+    """Gửi Telegram cho cảnh báo giá — chỉ khi user đã bật opt-in.
+
+    Chống spam: khóa trong session theo (ngưỡng, ngày); mỗi
+    ngưỡng chỉ gửi 1 lần/ngày cho tới khi giá quay lại phía
+    an toàn (app mở khóa lại ở nơi gọi khi cảnh báo hết).
+    """
+    if not alerts or not alert_telegram_enabled:
+        return
+    today = pd.Timestamp.now().date()
+    sent_keys = st.session_state.setdefault('price_alert_sent_keys', set())
+    pending = pending_alert_sends(alerts, sent_keys, today)
+    if not pending:
+        return
+    from src.telegram_bot import send_telegram_message
+
+    try:
+        send_telegram_message(format_price_alert_message(pending))
+    except (RuntimeError, OSError, ValueError) as error:
+        st.warning(f"Không gửi được cảnh báo giá qua Telegram: {error}")
+    else:
+        for alert in pending:
+            sent_keys.add(alert_send_key(alert, today))
+        st.success("Đã gửi cảnh báo giá qua Telegram.")
+
+
+def _release_inactive_alert_keys(active_alerts, key_prefixes=None):
+    """Mở khóa gửi lại cho ngưỡng hiện không còn bị vượt.
+
+    key_prefixes giới hạn nhóm ngưỡng được xét (ví dụ chỉ nhóm
+    "gold_" trong fragment giá trực tiếp) để không vô tình mở
+    khóa của nhóm ngưỡng khác đang còn bị vượt.
+    """
+    sent_keys = st.session_state.get('price_alert_sent_keys')
+    if not sent_keys:
+        return
+    today = pd.Timestamp.now().date()
+    suffix = f":{today.isoformat()}"
+    active_keys = {alert_send_key(a, today) for a in active_alerts}
+    kept = set()
+    for key in sent_keys:
+        if not key.endswith(suffix):
+            kept.add(key)
+        elif key_prefixes and not any(
+            key.startswith(f"{prefix}:") for prefix in key_prefixes
+        ):
+            kept.add(key)
+        elif key in active_keys:
+            kept.add(key)
+    st.session_state['price_alert_sent_keys'] = kept
+
+
 st.sidebar.subheader("Chỉ báo trên biểu đồ")
 show_sma = st.sidebar.checkbox("Đường trung bình SMA", value=True)
 show_bb = st.sidebar.checkbox("Dải Bollinger", value=True)
 show_daily_vol = st.sidebar.checkbox("Lợi suất hàng ngày", value=True)
+chart_type = st.sidebar.radio(
+    "Kiểu biểu đồ giá",
+    ["Đường", "Nến"],
+    index=0,
+    key='price_chart_type',
+    help="Nến dùng dữ liệu Open/High/Low/Close có sẵn; thiếu cột OHLC thì tự lùi về biểu đồ đường.",
+)
 
 df_view = df.tail(num_days).copy()
 forecast_history = pd.DataFrame()
@@ -401,6 +511,17 @@ def _render_live_gold():
         f"{live['change']:+.2f} ({live['change_pct']:+.2f}%)"
         " so với đóng cửa trước",
     )
+    gold_alerts = _active_price_alerts(gold_price=float(live['price']))
+    for alert in gold_alerts:
+        st.error(
+            f"⚠ CẢNH BÁO GIÁ: {alert['label']} "
+            f"{alert['threshold']:,.0f} {alert['unit']} — "
+            f"hiện tại {alert['price']:,.2f} {alert['unit']}."
+        )
+    if gold_alerts:
+        _maybe_send_price_alerts(gold_alerts)
+    else:
+        _release_inactive_alert_keys([], key_prefixes=("gold_above", "gold_below"))
     if live["quote_time"] is not None:
         live_col.caption(
             f"Cập nhật: {live['quote_time']:%H:%M:%S %d/%m/%Y}"
@@ -652,7 +773,26 @@ with tab1:
 
     st.subheader("Giá vàng và chỉ báo kỹ thuật")
     fig = go.Figure()
-    fig.add_trace(go.Scatter(x=df_view['Date'], y=df_view['Close'], mode='lines', name='Giá đóng cửa', line=dict(color='#F2C14E', width=2.4)))
+    ohlc_cols = {'Open', 'High', 'Low', 'Close'}
+    use_candlestick = (
+        chart_type == "Nến" and ohlc_cols.issubset(df_view.columns)
+    )
+    if chart_type == "Nến" and not use_candlestick:
+        st.caption(
+            "Dữ liệu đang xem thiếu cột Open/High/Low/Close nên "
+            "chưa vẽ được biểu đồ nến — đang hiển thị biểu đồ đường."
+        )
+    if use_candlestick:
+        fig.add_trace(go.Candlestick(
+            x=df_view['Date'],
+            open=df_view['Open'], high=df_view['High'],
+            low=df_view['Low'], close=df_view['Close'],
+            name='Nến OHLC',
+            increasing_line_color='#54C99A',
+            decreasing_line_color='#F07178',
+        ))
+    else:
+        fig.add_trace(go.Scatter(x=df_view['Date'], y=df_view['Close'], mode='lines', name='Giá đóng cửa', line=dict(color='#F2C14E', width=2.4)))
 
     if show_sma:
         for col_name, color in [('SMA_7', '#3B82F6'), ('SMA_14', '#8B5CF6'), ('SMA_50', '#EF4444'), ('SMA_200', '#10B981')]:
@@ -663,7 +803,7 @@ with tab1:
         fig.add_trace(go.Scatter(x=df_view['Date'], y=df_view['BB_Upper'], mode='lines', name='BB Upper', line=dict(color='#9CA3AF', dash='dash')))
         fig.add_trace(go.Scatter(x=df_view['Date'], y=df_view['BB_Lower'], mode='lines', name='BB Lower', line=dict(color='#9CA3AF', dash='dash')))
 
-    fig.update_layout(xaxis_title="Ngày giao dịch", yaxis_title="USD / oz", hovermode="x unified", height=440)
+    fig.update_layout(xaxis_title="Ngày giao dịch", yaxis_title="USD / oz", hovermode="x unified", height=440, xaxis_rangeslider_visible=False)
     style_chart(fig)
     st.plotly_chart(fig, width="stretch")
 
@@ -783,13 +923,36 @@ with tab4:
                 st.error(f"Không thể lưu dữ liệu SJC: {error}")
             else:
                 st.success("Đã lưu báo giá SJC đã kiểm tra vào data/sjc_prices.csv.")
-        # Gắn thêm báo giá trực tiếp của hôm nay vào phần hiển thị
-        # nếu CSV kết thúc ở một ngày cũ hơn, để số liệu "mới nhất",
-        # biểu đồ và bảng không bị kẹt ở ngày của CSV. Chỉ gắn cho
-        # phần hiển thị: tệp CSV gốc không bị sửa, và khối so sánh
-        # thủ công bên dưới vẫn dùng đúng dữ liệu CSV.
-        sjc_display = sjc_frame
+        # Nâng cấp 09/12/2026 — TỰ ĐỘNG LƯU lịch sử SJC: khi báo
+        # giá trực tiếp thuộc ngày mới hơn CSV (hoặc giá của ngày
+        # hiện tại đã đổi so với dòng đã lưu), tự ghi dòng trực
+        # tiếp vào data/sjc_prices.csv, chống trùng theo ngày
+        # (dedupe keep="last" trong validate). Nhờ vậy lịch sử
+        # không còn phụ thuộc việc bấm tay nút lưu như trước;
+        # nút bấm tay bên dưới vẫn giữ làm dự phòng. Nếu user
+        # đang xem CSV tải lên (upload) thì KHÔNG tự lưu — chỉ
+        # tự lưu vào lịch sử chính thức của ứng dụng.
         live_today = _cached_live_sjc()
+        sjc_auto_saved = False
+        if live_today is not None and sjc_upload is None:
+            try:
+                sjc_frame, sjc_auto_saved = auto_save_live_sjc_quote(
+                    sjc_frame, live_today, SJC_DATA_PATH
+                )
+            except OSError as error:
+                st.caption(
+                    f"Chưa tự lưu được báo giá trực tiếp hôm nay: {error}"
+                )
+            if sjc_auto_saved:
+                st.caption(
+                    "Đã tự động lưu báo giá trực tiếp hôm nay vào "
+                    "lịch sử data/sjc_prices.csv."
+                )
+        # Phần hiển thị dùng sjc_frame đã cập nhật ở trên; nếu tự
+        # lưu không chạy (đang xem upload, hoặc ghi file lỗi) mà
+        # CSV vẫn cũ hơn hôm nay, vẫn gắn tạm dòng trực tiếp cho
+        # phần hiển thị như trước để số liệu không kẹt ở ngày cũ.
+        sjc_display = sjc_frame
         if live_today is not None:
             live_date = live_today["fetched_at"].date()
             csv_latest_date = pd.Timestamp(sjc_frame.iloc[-1]["Date"]).date()
@@ -820,6 +983,21 @@ with tab4:
             "Chênh lệch mua–bán",
             f"{latest_sjc['Sell_VND_per_luong'] - latest_sjc['Buy_VND_per_luong']:,.0f} ₫",
         )
+        sjc_alerts = _active_price_alerts(
+            sjc_sell=float(latest_sjc['Sell_VND_per_luong'])
+        )
+        for alert in sjc_alerts:
+            st.error(
+                f"⚠ CẢNH BÁO GIÁ: {alert['label']} "
+                f"{alert['threshold']:,.0f} {alert['unit']} — "
+                f"hiện tại {alert['price']:,.0f} {alert['unit']}."
+            )
+        if sjc_alerts:
+            _maybe_send_price_alerts(sjc_alerts)
+        else:
+            _release_inactive_alert_keys(
+                [], key_prefixes=("sjc_above", "sjc_below")
+            )
         sjc_chart = go.Figure()
         sjc_chart.add_trace(go.Scatter(
             x=sjc_display["Date"], y=sjc_display["Buy_VND_per_luong"],
@@ -840,9 +1018,10 @@ with tab4:
         )
         if len(sjc_display) > len(sjc_frame):
             st.caption(
-                "Dòng trực tiếp hôm nay hiện chỉ gắn vào phần hiển thị. "
-                "Bấm nút dưới đây để lưu hẳn lịch sử đang xem (kèm dòng "
-                "trực tiếp hôm nay) vào data/sjc_prices.csv — lần sau mở "
+                "Dòng trực tiếp hôm nay chưa được tự lưu (thường vì "
+                "bạn đang xem CSV tải lên, hoặc ghi file lỗi) nên hiện "
+                "chỉ gắn vào phần hiển thị. Bấm nút dưới đây để lưu hẳn "
+                "lịch sử đang xem vào data/sjc_prices.csv — lần sau mở "
                 "app, dòng này vẫn còn trong lịch sử."
             )
             if st.button("Lưu lịch sử kèm báo giá trực tiếp hôm nay", key="save_sjc_with_live"):
@@ -855,6 +1034,22 @@ with tab4:
                     st.success("Đã lưu lịch sử SJC kèm báo giá trực tiếp hôm nay vào data/sjc_prices.csv.")
                     st.rerun()
     else:
+        # Chưa có CSV lịch sử: vẫn tự tạo dòng lịch sử đầu tiên từ
+        # báo giá trực tiếp hôm nay (giá thật từ nguồn trực tiếp,
+        # không phải giá mẫu tự tạo) để các lần mở sau có lịch sử.
+        live_first = _cached_live_sjc()
+        if live_first is not None and sjc_upload is None:
+            try:
+                _, first_saved = auto_save_live_sjc_quote(
+                    None, live_first, SJC_DATA_PATH
+                )
+            except OSError:
+                first_saved = False
+            if first_saved:
+                st.success(
+                    "Đã tự động tạo lịch sử SJC từ báo giá trực tiếp hôm nay."
+                )
+                st.rerun()
         st.info(
             "Chưa có dữ liệu SJC. Tải mẫu CSV, điền báo giá có nguồn rõ ràng rồi tải lên. "
             "Các giá trị mẫu không được tự tạo để tránh hiển thị giá sai."
