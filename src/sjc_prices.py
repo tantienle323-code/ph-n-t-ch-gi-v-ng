@@ -130,6 +130,94 @@ def international_equivalent_vnd_per_luong(
     )
 
 
+def build_live_sjc_row(live: dict) -> pd.DataFrame:
+    """Dựng 1 dòng lịch sử SJC từ báo giá trực tiếp (fetch_live_sjc).
+
+    Ngày của dòng là ngày lấy giá theo giờ VN (fetched_at) — cùng
+    quy ước với dòng "trực tiếp" mà Tab 4 vẫn gắn vào phần hiển
+    thị. Nguồn được ghi rõ là trực tiếp kèm tên nguồn gốc.
+    """
+    fetched_at = live.get("fetched_at")
+    if fetched_at is None:
+        raise ValueError("Báo giá trực tiếp thiếu thời điểm lấy giá.")
+    live_date = fetched_at.date() if hasattr(fetched_at, "date") else fetched_at
+    return pd.DataFrame([{
+        "Date": pd.Timestamp(live_date),
+        "Buy_VND_per_luong": float(live["buy"]),
+        "Sell_VND_per_luong": float(live["sell"]),
+        "Source": f"Trực tiếp · {live['source']}",
+    }])
+
+
+def merge_live_sjc_quote(
+    frame: pd.DataFrame | None,
+    live: dict | None,
+) -> tuple[pd.DataFrame | None, bool]:
+    """Gộp báo giá trực tiếp vào lịch sử SJC, chống trùng theo ngày.
+
+    validate_sjc_quotes đã sort theo Date và drop_duplicates
+    keep="last", nên nếu ngày của báo giá trực tiếp đã có trong
+    lịch sử thì dòng trực tiếp (nằm cuối khi concat) sẽ thay thế
+    dòng cũ của ngày đó, không tạo dòng trùng.
+
+    Trả về (khung đã gộp đã validate, có_thay_đổi_so_với_khung_gốc).
+    live=None hoặc không hợp lệ -> trả khung gốc và False.
+    """
+    if live is None:
+        return frame, False
+    try:
+        live_row = build_live_sjc_row(live)
+        if frame is None or frame.empty:
+            return validate_sjc_quotes(live_row), True
+        merged = validate_sjc_quotes(
+            pd.concat([frame, live_row], ignore_index=True)
+        )
+    except (ValueError, KeyError, TypeError):
+        return frame, False
+
+    try:
+        original = validate_sjc_quotes(frame)
+    except ValueError:
+        return merged, True
+
+    def _normalized(frame_in: pd.DataFrame) -> pd.DataFrame:
+        out = frame_in.reset_index(drop=True).copy()
+        for column in ("Buy_VND_per_luong", "Sell_VND_per_luong"):
+            out[column] = out[column].astype(float)
+        out["Date"] = out["Date"].astype(str)
+        out["Source"] = out["Source"].astype(str)
+        return out
+
+    changed = not _normalized(merged).equals(_normalized(original))
+    return merged, changed
+
+
+def auto_save_live_sjc_quote(
+    frame: pd.DataFrame | None,
+    live: dict | None,
+    path,
+) -> tuple[pd.DataFrame | None, bool]:
+    """Tự động lưu lịch sử SJC kèm báo giá trực tiếp khi có thay đổi.
+
+    Chỉ ghi file khi merge_live_sjc_quote báo có thay đổi (ngày
+    mới, hoặc giá của ngày hiện tại khác dòng đã lưu) — nhờ vậy
+    fragment Tab 4 chạy lại mỗi 60 giây cũng không ghi lại file
+    liên tục. Ghi qua atomic_output_path để không bao giờ để
+    lại file CSV viết dở. Trả về (khung lịch sử hiệu lực, đã_lưu).
+    """
+    merged, changed = merge_live_sjc_quote(frame, live)
+    if not changed or merged is None:
+        return merged, False
+
+    from src.atomic_files import atomic_output_path
+
+    with atomic_output_path(path) as temporary_path:
+        merged.to_csv(
+            temporary_path, index=False, date_format="%Y-%m-%d"
+        )
+    return merged, True
+
+
 def quote_comparison(
     frame: pd.DataFrame,
     gold_usd_per_ounce: float,
