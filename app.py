@@ -37,6 +37,13 @@ from src.price_alerts import (
     format_price_alert_message,
     pending_alert_sends,
 )
+from src.chat_push import (
+    build_forecast_signal,
+    get_chat_api_url,
+    is_chat_push_configured,
+    push_gold_signal,
+    push_price_alerts,
+)
 from src.news_sentiment import (
     NewsFetchError,
     NewsTranslationError,
@@ -396,6 +403,30 @@ alert_telegram_enabled = st.sidebar.checkbox(
     ),
 )
 
+st.sidebar.subheader("Đẩy tín hiệu sang app Chat (MVP tích hợp)")
+chat_push_enabled = st.sidebar.checkbox(
+    "Đẩy tín hiệu sang app Chat",
+    value=False,
+    key='chat_push_enabled',
+    help=(
+        "Mặc định tắt. Chỉ khi bạn bật ô này, cảnh báo giá vượt "
+        "ngưỡng mới được đẩy sang phòng 'gold-signals' của app "
+        "Chat Realtime (tin của Bot Giá Vàng) — cùng cơ chế "
+        "chống spam 1 lần mỗi ngưỡng mỗi ngày như Telegram. "
+        "Nút đẩy tín hiệu dự báo thủ công nằm ở Tab 1, cạnh "
+        "nút gửi Telegram."
+    ),
+)
+if not is_chat_push_configured():
+    st.sidebar.caption(
+        "Chưa đặt GOLD_BOT_SECRET: hãy đặt biến môi trường "
+        "GOLD_BOT_SECRET trùng với BOT_SECRET phía app Chat "
+        "(và CHAT_API_URL nếu app Chat không chạy ở "
+        "http://127.0.0.1:8000) thì mới đẩy được sang Chat."
+    )
+else:
+    st.sidebar.caption(f"App Chat đích: {get_chat_api_url()} · phòng gold-signals.")
+
 
 def _active_price_alerts(gold_price=None, sjc_sell=None):
     return evaluate_price_alerts(
@@ -434,6 +465,35 @@ def _maybe_send_price_alerts(alerts):
         st.success("Đã gửi cảnh báo giá qua Telegram.")
 
 
+def _maybe_push_price_alerts(alerts):
+    """Đẩy cảnh báo giá sang app Chat — chỉ khi user đã bật opt-in.
+
+    Cùng cơ chế chống spam với Telegram nhưng dùng bộ khóa
+    riêng trong session (price_alert_chat_sent_keys): mỗi
+    ngưỡng chỉ đẩy 1 lần/ngày cho tới khi giá quay lại phía
+    an toàn. Chưa đặt GOLD_BOT_SECRET thì bỏ qua lặng lẽ —
+    sidebar đã hiện caption hướng dẫn, không báo lỗi lặp.
+    """
+    if not alerts or not chat_push_enabled:
+        return
+    if not is_chat_push_configured():
+        return
+    today = pd.Timestamp.now().date()
+    sent_keys = st.session_state.setdefault('price_alert_chat_sent_keys', set())
+    pending = pending_alert_sends(alerts, sent_keys, today)
+    if not pending:
+        return
+    if push_price_alerts(pending):
+        for alert in pending:
+            sent_keys.add(alert_send_key(alert, today))
+        st.success("Đã đẩy cảnh báo giá sang app Chat (phòng gold-signals).")
+    else:
+        st.warning(
+            "Không đẩy được cảnh báo giá sang app Chat: kiểm tra "
+            "app Chat đang chạy và GOLD_BOT_SECRET khớp BOT_SECRET."
+        )
+
+
 def _release_inactive_alert_keys(active_alerts, key_prefixes=None):
     """Mở khóa gửi lại cho ngưỡng hiện không còn bị vượt.
 
@@ -441,23 +501,25 @@ def _release_inactive_alert_keys(active_alerts, key_prefixes=None):
     "gold_" trong fragment giá trực tiếp) để không vô tình mở
     khóa của nhóm ngưỡng khác đang còn bị vượt.
     """
-    sent_keys = st.session_state.get('price_alert_sent_keys')
-    if not sent_keys:
-        return
     today = pd.Timestamp.now().date()
     suffix = f":{today.isoformat()}"
     active_keys = {alert_send_key(a, today) for a in active_alerts}
-    kept = set()
-    for key in sent_keys:
-        if not key.endswith(suffix):
-            kept.add(key)
-        elif key_prefixes and not any(
-            key.startswith(f"{prefix}:") for prefix in key_prefixes
-        ):
-            kept.add(key)
-        elif key in active_keys:
-            kept.add(key)
-    st.session_state['price_alert_sent_keys'] = kept
+    # Áp dụng cho cả khóa Telegram lẫn khóa đẩy sang Chat.
+    for state_key in ('price_alert_sent_keys', 'price_alert_chat_sent_keys'):
+        sent_keys = st.session_state.get(state_key)
+        if not sent_keys:
+            continue
+        kept = set()
+        for key in sent_keys:
+            if not key.endswith(suffix):
+                kept.add(key)
+            elif key_prefixes and not any(
+                key.startswith(f"{prefix}:") for prefix in key_prefixes
+            ):
+                kept.add(key)
+            elif key in active_keys:
+                kept.add(key)
+        st.session_state[state_key] = kept
 
 
 st.sidebar.subheader("Chỉ báo trên biểu đồ")
@@ -520,6 +582,7 @@ def _render_live_gold():
         )
     if gold_alerts:
         _maybe_send_price_alerts(gold_alerts)
+        _maybe_push_price_alerts(gold_alerts)
     else:
         _release_inactive_alert_keys([], key_prefixes=("gold_above", "gold_below"))
     if live["quote_time"] is not None:
@@ -708,6 +771,42 @@ with tab1:
                 st.error(str(error))
             else:
                 st.success("Đã gửi tín hiệu Telegram.")
+        if not chat_push_enabled:
+            st.caption(
+                "Đẩy sang app Chat: bật ô 'Đẩy tín hiệu sang app Chat' "
+                "ở thanh bên để dùng nút dưới đây."
+            )
+        elif not is_chat_push_configured():
+            st.caption(
+                "Đẩy sang app Chat: chưa đặt GOLD_BOT_SECRET "
+                "(xem hướng dẫn ở thanh bên) nên nút dưới đây chưa đẩy được."
+            )
+        if st.button(
+            "Đẩy tín hiệu dự báo sang Chat",
+            key="push_forecast_to_chat",
+            disabled=not chat_push_enabled,
+        ):
+            forecast_signal = build_forecast_signal(
+                current_price=float(latest_row['Close']),
+                direction=direction,
+                probability=proba,
+                expected_close=expected_close,
+                lower_close=lower_close,
+                upper_close=upper_close,
+                return_is_baseline=return_is_baseline,
+            )
+            if push_gold_signal(
+                forecast_signal["type"],
+                forecast_signal["title"],
+                forecast_signal["body"],
+            ):
+                st.success("Đã đẩy tín hiệu dự báo sang app Chat (phòng gold-signals).")
+            else:
+                st.error(
+                    "Không đẩy được sang app Chat: kiểm tra app Chat "
+                    "đang chạy, CHAT_API_URL đúng và GOLD_BOT_SECRET "
+                    "khớp BOT_SECRET phía Chat."
+                )
     elif model_payload is not None:
         st.error("Đã tạm ẩn tín hiệu vì dữ liệu có lỗi kiểm tra. Hãy cập nhật dữ liệu rồi thử lại.")
     else:
@@ -994,6 +1093,7 @@ with tab4:
             )
         if sjc_alerts:
             _maybe_send_price_alerts(sjc_alerts)
+            _maybe_push_price_alerts(sjc_alerts)
         else:
             _release_inactive_alert_keys(
                 [], key_prefixes=("sjc_above", "sjc_below")
