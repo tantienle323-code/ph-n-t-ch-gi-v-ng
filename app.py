@@ -409,6 +409,34 @@ div[data-testid="stPlotlyChart"] {
     color: #F2C14E; text-transform: uppercase; letter-spacing: .16em;
     font-size: .7rem; font-weight: 700; margin: 1.4rem 0 .35rem;
 }
+
+/* ===== Nút về cộng đồng Chat (sidebar) =====
+   Font chỉ scope vào chính phần tử link này, không dùng
+   selector phổ quát để tránh phá font icon Material. */
+.chat-home-link {
+    display: block;
+    margin-top: 0.55rem;
+    padding: 0.58rem 1rem;
+    border: 1px solid rgba(242, 193, 78, 0.75);
+    border-radius: 12px;
+    background: linear-gradient(135deg, #FFD97A, #F2C14E 55%, #D9A62E);
+    box-shadow: 0 8px 22px rgba(242, 193, 78, 0.22);
+    color: #1A1405 !important;
+    font-family: 'Be Vietnam Pro', 'Segoe UI', system-ui, sans-serif;
+    font-weight: 700;
+    font-size: 0.92rem;
+    text-align: center;
+    text-decoration: none !important;
+    transition: transform 160ms ease, box-shadow 160ms ease, filter 160ms ease;
+}
+.chat-home-link:hover {
+    color: #1A1405 !important;
+    text-decoration: none !important;
+    transform: translateY(-1px);
+    filter: brightness(1.05);
+    box-shadow: 0 12px 28px rgba(242, 193, 78, 0.32);
+}
+
 @media (max-width: 760px) {
     .market-header { align-items: flex-start; flex-direction: column; padding: 1.3rem; }
     .market-meta { text-align: left; }
@@ -588,6 +616,14 @@ if not is_chat_push_configured():
     )
 else:
     st.sidebar.caption(f"App Chat đích: {get_chat_api_url()} · phòng gold-signals.")
+
+# Đường về nhà chung: app Chat là nơi chính, dashboard vàng chỉ là
+# một phần nhúng phía sau. Mở tab mới (target="_blank") để thoát
+# khỏi iframe khi đang xem trong app Chat, không mất phiên dashboard.
+st.sidebar.html(
+    '<a class="chat-home-link" href="http://127.0.0.1:8000" '
+    'target="_blank" rel="noopener noreferrer">💬 Về cộng đồng Chat</a>'
+)
 
 
 def _active_price_alerts(gold_price=None, sjc_sell=None):
