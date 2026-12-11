@@ -17,6 +17,12 @@ from src.auto_refresh import (
 from src.refresh_pipeline import refresh_market_data as run_market_refresh_pipeline
 from src.project_summary import build_project_summary
 from src.live_price import fetch_live_gold
+from src.market_insights import (
+    period_returns,
+    price_position,
+    rolling_accuracy_series,
+    sjc_premium_history,
+)
 from src.sjc_live import fetch_live_sjc
 from src.fx_live import fetch_live_usd_vnd
 
@@ -97,12 +103,12 @@ def style_chart(fig):
         template="plotly_dark",
         paper_bgcolor="rgba(0, 0, 0, 0)",
         plot_bgcolor="rgba(0, 0, 0, 0)",
-        font=dict(family="Inter, sans-serif", color="#B8C4D0", size=12),
+        font=dict(family="Be Vietnam Pro, sans-serif", color="#B9CCDE", size=12),
         margin=dict(l=18, r=18, t=36, b=18),
-        hoverlabel=dict(bgcolor="#18232D", bordercolor="#344451", font_color="#F4F7FA"),
+        hoverlabel=dict(bgcolor="#0D1B2E", bordercolor="rgba(242,193,78,0.55)", font_color="#F4F8FC", font_family="Be Vietnam Pro, sans-serif"),
     )
-    fig.update_xaxes(gridcolor="rgba(148, 163, 184, 0.10)", zerolinecolor="rgba(148, 163, 184, 0.15)")
-    fig.update_yaxes(gridcolor="rgba(148, 163, 184, 0.10)", zerolinecolor="rgba(148, 163, 184, 0.15)")
+    fig.update_xaxes(gridcolor="rgba(148, 184, 220, 0.10)", zerolinecolor="rgba(148, 184, 220, 0.18)")
+    fig.update_yaxes(gridcolor="rgba(148, 184, 220, 0.10)", zerolinecolor="rgba(148, 184, 220, 0.18)")
     return fig
 
 # Refresh the browser periodically while the dashboard is open. A separate
@@ -150,110 +156,263 @@ if df is None or df.empty:
     
 st.html("""
 <style>
-[data-testid="stHeader"] { background: rgba(9, 15, 21, 0.94); }
+@import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap');
+
+/* ===== Hệ thiết kế 11/12/2026: navy sâu + điểm nhấn vàng, thẻ kính mờ.
+   Font CHỈ scope vào phần tử chữ — tuyệt đối không dùng selector
+   phổ quát (dấu sao) vì sẽ phá font icon Material của Streamlit. */
+h1, h2, h3, h4, h5, h6, p, label, li, td, th, input, textarea, select, button,
+[data-testid="stMarkdownContainer"],
+[data-testid="stCaptionContainer"],
+[data-testid="stMetricLabel"],
+[data-testid="stMetricValue"],
+[data-testid="stMetricDelta"] {
+    font-family: 'Be Vietnam Pro', 'Segoe UI', system-ui, sans-serif;
+}
+
+.stApp {
+    background:
+        radial-gradient(1100px 520px at 85% -10%, rgba(242, 193, 78, 0.10), transparent 60%),
+        radial-gradient(900px 600px at -10% 0%, rgba(38, 92, 158, 0.22), transparent 55%),
+        linear-gradient(180deg, #081426 0%, #060D18 45%, #050B14 100%);
+    color: #EDF3FA;
+}
+[data-testid="stHeader"] {
+    background: rgba(6, 13, 24, 0.72);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+}
+.block-container {
+    max-width: 1460px;
+    padding-top: 2.6rem;
+    padding-bottom: 4rem;
+}
+h1, h2, h3 { color: #F4F8FC; letter-spacing: -0.02em; font-weight: 700; }
+h2 { font-size: 1.35rem !important; margin-top: 1.7rem !important; }
+h3 { font-size: 1.08rem !important; }
+[data-testid="stCaptionContainer"] { color: #93A9BF; }
+[data-testid="stMarkdownContainer"] p { line-height: 1.68; color: #D7E3EF; }
+hr { border-color: rgba(148, 184, 220, 0.14) !important; }
+
+/* ===== Sidebar kính mờ ===== */
 [data-testid="stSidebar"] {
-    background: #0C141B;
-    border-right: 1px solid #22303A;
+    background: linear-gradient(180deg, rgba(10, 22, 40, 0.96), rgba(7, 16, 30, 0.98));
+    border-right: 1px solid rgba(148, 184, 220, 0.16);
 }
-[data-testid="stSidebar"] > div:first-child { padding-top: 1.5rem; }
+[data-testid="stSidebar"] > div:first-child { padding-top: 1.4rem; }
 [data-testid="stSidebar"] h2,
-[data-testid="stSidebar"] h3 { color: #EEF3F7; letter-spacing: -0.02em; }
+[data-testid="stSidebar"] h3 { color: #F4F8FC; }
 [data-testid="stSidebar"] p,
-[data-testid="stSidebar"] label { color: #B6C3CE; }
-.block-container { max-width: 1440px; padding-top: 3rem; padding-bottom: 3.5rem; }
-h1, h2, h3 { color: #F1F5F8; letter-spacing: -0.025em; }
-h2 { font-size: 1.3rem !important; margin-top: 1.5rem !important; }
-[data-testid="stCaptionContainer"] { color: #94A4B1; }
-[data-testid="stMarkdownContainer"] p { line-height: 1.65; }
+[data-testid="stSidebar"] label { color: #A9BFD4; }
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] { color: #7E96AE; }
+
+/* ===== Thẻ metric kính mờ ===== */
 [data-testid="stMetric"] {
-    background: linear-gradient(145deg, #121D26 0%, #0F1921 100%);
-    border: 1px solid #263743;
-    border-radius: 14px;
-    padding: 17px 19px;
-    box-shadow: 0 5px 18px rgba(0, 0, 0, 0.12);
-    transition: border-color 160ms ease, transform 160ms ease;
+    background: linear-gradient(150deg, rgba(23, 42, 68, 0.72), rgba(11, 24, 42, 0.72));
+    border: 1px solid rgba(148, 184, 220, 0.18);
+    border-radius: 18px;
+    padding: 18px 20px;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    transition: border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
 }
-[data-testid="stMetric"]:hover { border-color: #52616B; transform: translateY(-1px); }
+[data-testid="stMetric"]:hover {
+    border-color: rgba(242, 193, 78, 0.45);
+    transform: translateY(-2px);
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(242, 193, 78, 0.08);
+}
 [data-testid="stMetricLabel"] {
-    color: #AAB8C3;
-    font-size: 0.76rem;
+    color: #9FB3C8;
+    font-size: 0.74rem;
     font-weight: 600;
-    letter-spacing: 0.035em;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
 }
 [data-testid="stMetricValue"] {
-    color: #F3F6F8;
-    font-family: 'Cascadia Code', Consolas, monospace;
-    font-size: clamp(1.25rem, 2vw, 1.85rem);
+    color: #FFFFFF;
+    font-size: clamp(1.2rem, 1.65vw, 1.62rem);
+    font-weight: 800;
+    letter-spacing: -0.02em;
 }
-[data-testid="stMetricDelta"] { font-size: 0.78rem; font-weight: 500; }
+[data-testid="stMetricDelta"] { font-size: 0.8rem; font-weight: 600; }
+[data-testid="stMetricValue"] > div { overflow: visible; text-overflow: clip; white-space: normal; }
+
+/* ===== Tabs dạng viên thuốc ===== */
 [data-testid="stTabs"] [role="tablist"] {
-    gap: 0.45rem;
-    border-bottom: 1px solid #25343F;
+    gap: 0.4rem;
+    padding: 0.4rem;
+    border: 1px solid rgba(148, 184, 220, 0.16);
+    border-radius: 16px;
+    background: rgba(10, 22, 40, 0.66);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
 }
-[data-testid="stTabs"] button[role="tab"] {
-    color: #AEBBC6;
-    padding: 0.85rem 1.1rem;
-    border-radius: 8px 8px 0 0;
-    transition: background 150ms ease, color 150ms ease;
+[data-testid="stTabs"] [data-testid="stTab"] {
+    color: #A9BFD4;
+    font-weight: 600;
+    padding: 0.62rem 1.15rem;
+    border-radius: 11px;
+    border-bottom: none !important;
+    transition: background 160ms ease, color 160ms ease;
 }
-[data-testid="stTabs"] button[role="tab"]:hover { color: #F4F6F8; background: #131F28; }
-[data-testid="stTabs"] button[role="tab"][aria-selected="true"] {
-    color: #F4CC68;
-    border-bottom-color: #F2C14E;
+[data-testid="stTabs"] [data-testid="stTab"]:hover {
+    color: #FFFFFF;
+    background: rgba(148, 184, 220, 0.10);
 }
-[data-testid="stAlert"] { border-radius: 12px; border: 1px solid #2A3A45; }
+[data-testid="stTabs"] [data-testid="stTab"][aria-selected="true"] {
+    color: #1A1405 !important;
+    background: linear-gradient(135deg, #FFD97A, #F2C14E 55%, #D9A62E) !important;
+    box-shadow: 0 8px 22px rgba(242, 193, 78, 0.28);
+}
+[data-testid="stTabs"] [data-testid="stTab"][aria-selected="true"] p {
+    color: #1A1405 !important;
+    font-weight: 700;
+}
+
+/* ===== Nút bấm ===== */
 .stButton > button,
-[data-testid="stDownloadButton"] > button {
-    border-radius: 9px;
-    border: 1px solid #34444F;
-    transition: border-color 150ms ease, background 150ms ease;
+[data-testid="stDownloadButton"] > button,
+[data-testid="stFileUploader"] button {
+    border-radius: 12px;
+    border: 1px solid rgba(148, 184, 220, 0.28);
+    background: linear-gradient(150deg, rgba(28, 50, 80, 0.9), rgba(14, 29, 50, 0.9));
+    color: #EDF3FA;
+    font-weight: 600;
+    padding: 0.55rem 1.1rem;
+    transition: border-color 160ms ease, transform 160ms ease, box-shadow 160ms ease;
 }
-.stButton > button:hover,
-[data-testid="stDownloadButton"] > button:hover { border-color: #F2C14E; }
+.stButton > button:hover:not(:disabled),
+[data-testid="stDownloadButton"] > button:hover,
+[data-testid="stFileUploader"] button:hover {
+    border-color: rgba(242, 193, 78, 0.7);
+    color: #FFE9B0;
+    transform: translateY(-1px);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+}
+.stButton > button:disabled { opacity: 0.45; }
+
+/* ===== Ô nhập / chọn / trượt ===== */
+[data-testid="stSelectbox"] > div > div,
+[data-testid="stNumberInput"] > div > div,
+[data-testid="stTextInput"] > div > div {
+    background: rgba(10, 22, 40, 0.78);
+    border: 1px solid rgba(148, 184, 220, 0.24);
+    border-radius: 12px;
+    color: #EDF3FA;
+}
+[data-testid="stSelectbox"] > div > div:focus-within,
+[data-testid="stNumberInput"] > div > div:focus-within,
+[data-testid="stTextInput"] > div > div:focus-within {
+    border-color: rgba(242, 193, 78, 0.75);
+    box-shadow: 0 0 0 3px rgba(242, 193, 78, 0.14);
+}
+[data-testid="stSlider"] [role="slider"] {
+    background: #F2C14E;
+    border: 2px solid #FFE9B0;
+    box-shadow: 0 4px 14px rgba(242, 193, 78, 0.45);
+}
+[data-testid="stCheckbox"] label,
+[data-testid="stRadio"] label { font-weight: 500; }
+
+/* ===== Cảnh báo / expander / bảng / biểu đồ ===== */
+[data-testid="stAlert"] {
+    border-radius: 16px;
+    border: 1px solid rgba(148, 184, 220, 0.22);
+    background: rgba(13, 27, 46, 0.78);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+[data-testid="stExpander"] {
+    border: 1px solid rgba(148, 184, 220, 0.18);
+    border-radius: 16px;
+    background: rgba(10, 22, 40, 0.55);
+}
+[data-testid="stDataFrame"] {
+    border: 1px solid rgba(148, 184, 220, 0.18);
+    border-radius: 16px;
+    overflow: hidden;
+}
+div[data-testid="stPlotlyChart"] {
+    border: 1px solid rgba(148, 184, 220, 0.18);
+    border-radius: 18px;
+    background: linear-gradient(160deg, rgba(16, 32, 54, 0.66), rgba(8, 18, 33, 0.66));
+    padding: 0.55rem;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.30);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+[data-testid="stFileUploader"] section {
+    border: 1px dashed rgba(242, 193, 78, 0.4);
+    border-radius: 16px;
+    background: rgba(10, 22, 40, 0.5);
+}
+
+/* ===== Thanh cuộn ===== */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: rgba(8, 18, 33, 0.6); }
+::-webkit-scrollbar-thumb {
+    background: rgba(120, 155, 190, 0.35);
+    border-radius: 8px;
+    border: 2px solid rgba(8, 18, 33, 0.6);
+}
+::-webkit-scrollbar-thumb:hover { background: rgba(242, 193, 78, 0.55); }
+
+/* ===== Hero đầu trang ===== */
 .market-header {
     position: relative;
-    display: flex; justify-content: space-between; align-items: center; gap: 1rem;
-    padding: 1.55rem 1.55rem; margin: .5rem 0 1.5rem;
-    background: linear-gradient(112deg, #14212A 0%, #111A22 68%, #172019 100%);
-    border: 1px solid #2B3A44; border-radius: 16px;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.16);
+    display: flex; justify-content: space-between; align-items: center; gap: 1.2rem;
+    padding: 1.7rem 1.8rem; margin: .4rem 0 1.6rem;
+    background:
+        radial-gradient(560px 220px at 92% 0%, rgba(242, 193, 78, 0.16), transparent 62%),
+        linear-gradient(115deg, rgba(20, 40, 68, 0.88) 0%, rgba(10, 22, 40, 0.88) 62%, rgba(24, 34, 30, 0.88) 100%);
+    border: 1px solid rgba(148, 184, 220, 0.24);
+    border-radius: 22px;
+    box-shadow: 0 22px 48px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    overflow: hidden;
 }
 .market-header::before {
     position: absolute;
     inset: 0 auto 0 0;
-    width: 3px;
-    border-radius: 16px 0 0 16px;
-    background: linear-gradient(180deg, #F2C14E, #B58A2C);
+    width: 4px;
+    background: linear-gradient(180deg, #FFD97A, #F2C14E 55%, #B58A2C);
     content: "";
 }
-.market-brand { display: flex; align-items: center; gap: 1rem; min-width: 0; flex: 1 1 auto; }
+.market-brand { display: flex; align-items: center; gap: 1.1rem; min-width: 0; flex: 1 1 auto; }
 .market-brand > div:last-child { min-width: 0; }
 .market-logo {
-    display: grid; place-items: center; width: 42px; height: 42px;
-    flex: 0 0 42px;
-    border: 1px solid rgba(242, 193, 78, 0.24);
-    border-radius: 13px; background: rgba(242, 193, 78, 0.1);
-    color: #F2C14E; font-weight: 800; font-family: 'Cascadia Code', Consolas, monospace;
+    display: grid; place-items: center; width: 54px; height: 54px;
+    flex: 0 0 54px;
+    border: 1px solid rgba(242, 193, 78, 0.5);
+    border-radius: 16px;
+    background: linear-gradient(145deg, rgba(242, 193, 78, 0.28), rgba(242, 193, 78, 0.08));
+    color: #FFD97A; font-weight: 800; font-size: 1.15rem;
+    box-shadow: 0 10px 26px rgba(242, 193, 78, 0.20);
 }
 .market-kicker {
-    color: #B7C4CE; text-transform: uppercase; letter-spacing: .12em;
-    font-size: .72rem; font-weight: 700; line-height: 1.6;
+    color: #F2C14E; text-transform: uppercase; letter-spacing: .16em;
+    font-size: .7rem; font-weight: 700; line-height: 1.6;
     white-space: nowrap;
 }
-.market-title { color: #F4F7F9; font-weight: 700; font-size: 1.2rem; letter-spacing: -0.02em; margin-top: .16rem; white-space: nowrap; }
-.market-subtitle { color: #AAB8C3; font-size: .78rem; margin-top: .22rem; }
-.market-meta { color: #B8C4CD; text-align: right; font-size: .74rem; line-height: 1.8; flex: 0 1 auto; }
-.market-live { color: #66D19E; font-family: 'Cascadia Code', Consolas, monospace; }
-.market-stale { color: #F2C14E; font-family: 'Cascadia Code', Consolas, monospace; }
-div[data-testid="stPlotlyChart"] {
-    border: 1px solid #24343E;
-    border-radius: 14px;
-    background: #0E161E;
-    padding: 0.4rem;
+.market-title {
+    color: #FFFFFF; font-weight: 800; font-size: 1.55rem;
+    letter-spacing: -0.02em; margin-top: .14rem; white-space: nowrap;
+}
+.market-subtitle { color: #A9BFD4; font-size: .82rem; margin-top: .24rem; }
+.market-meta { color: #B9CCDE; text-align: right; font-size: .78rem; line-height: 1.85; flex: 0 1 auto; }
+.market-meta strong { color: #FFFFFF; }
+.market-live { color: #3ED598; font-weight: 700; letter-spacing: .06em; }
+.market-stale { color: #F2C14E; font-weight: 700; letter-spacing: .06em; }
+.section-kicker {
+    color: #F2C14E; text-transform: uppercase; letter-spacing: .16em;
+    font-size: .7rem; font-weight: 700; margin: 1.4rem 0 .35rem;
 }
 @media (max-width: 760px) {
-    .market-header { align-items: flex-start; flex-direction: column; }
+    .market-header { align-items: flex-start; flex-direction: column; padding: 1.3rem; }
     .market-meta { text-align: left; }
+    .market-title { white-space: normal; }
     [data-testid="stMetric"] { padding: 14px 15px; }
 }
 </style>
@@ -330,7 +489,10 @@ refresh_schedule = (
 )
 st.sidebar.caption(f"Tự cập nhật: {refresh_schedule} khi dashboard mở")
 if auto_refresh_status.get("status") == "error":
-    st.sidebar.warning(f"Lần cập nhật tự động gần nhất thất bại: {auto_refresh_status.get('message', '')}")
+    st.sidebar.warning(
+        "Lần cập nhật tự động gần nhất thất bại: "
+        + str(auto_refresh_status.get("message", ""))[:220]
+    )
 elif auto_refresh_status.get("last_success_utc"):
     st.sidebar.caption(f"Lần kiểm tra tự động thành công gần nhất (UTC): {auto_refresh_status['last_success_utc']}")
 with st.sidebar.expander("Chất lượng và độ mới dữ liệu"):
@@ -628,15 +790,102 @@ with tab1:
 
     col3, col4 = st.columns(2)
     if 'US10Y_Yield' in latest_row:
-        col3.metric("Lợi suất 10Y", f"{latest_row['US10Y_Yield']:.2f}%")
+        _yield = latest_row['US10Y_Yield']
+        col3.metric(
+            "Lợi suất 10Y",
+            f"{_yield:.2f}%" if pd.notna(_yield) else "Chưa có dữ liệu",
+        )
 
     daily_range = latest_row.get('Daily_Range_USD', 0.0)
     col4.metric("Biên độ phiên", f"${daily_range:.2f}", f"{latest_row.get('Daily_Range_Pct', 0.0):.2f}%")
 
-    if model_payload is not None and data_health['status'] != 'error':
+    # Nâng cấp 11/12/2026 — vị thế giá & hiệu suất theo kỳ, tính
+    # trực tiếp từ lịch sử đóng cửa thật đang có trong df.
+    position = price_position(df, window=252)
+    returns_by_period = period_returns(df)
+    if position is not None:
+        st.html('<div class="section-kicker">Vị thế giá · 252 phiên gần nhất</div>')
+        pos1, pos2, pos3, pos4 = st.columns(4)
+        pos1.metric(
+            "Đỉnh 252 phiên",
+            f"${position['window_high']:,.2f}",
+            f"{position['distance_from_high_pct']:+.2f}% so với đỉnh"
+            f" · {position['window_high_date']:%d/%m/%Y}",
+            delta_color="off",
+        )
+        pos2.metric(
+            "Đáy 252 phiên",
+            f"${position['window_low']:,.2f}",
+            f"{position['distance_from_low_pct']:+.2f}% so với đáy"
+            f" · {position['window_low_date']:%d/%m/%Y}",
+            delta_color="off",
+        )
+        pos3.metric(
+            "Phân vị trong lịch sử",
+            f"{position['percentile_full']:.1f}%",
+            f"cao hơn {position['percentile_full']:.1f}% trong"
+            f" {position['history_sessions']:,} phiên đã có",
+            delta_color="off",
+        )
+        pos4.metric(
+            "Phiên kể từ đỉnh",
+            f"{position['sessions_since_high']}",
+            "0 nghĩa là phiên mới nhất đang ở đỉnh 252 phiên",
+            delta_color="off",
+        )
+    if returns_by_period:
+        st.html('<div class="section-kicker">Hiệu suất giá đóng cửa theo kỳ</div>')
+        period_columns = st.columns(len(returns_by_period))
+        for column, item in zip(period_columns, returns_by_period):
+            column.metric(
+                item["label"],
+                f"{item['return_pct']:+.2f}%",
+                f"từ {item['from_date']:%d/%m/%Y}",
+                delta_color="off",
+            )
+        st.caption(
+            "Hiệu suất và vị thế giá chỉ mô tả quá khứ từ dữ liệu đóng cửa "
+            "đang có trong ứng dụng; không dự báo tương lai và không phải "
+            "khuyến nghị đầu tư."
+        )
+
+    # Phiên mới nhất vừa tự cập nhật có thể thiếu một số chỉ báo
+    # (ví dụ lợi suất 10Y chưa có cho phiên đang hình thành, hoặc
+    # nguồn của một cột lỗi khiến cả cột trống). Điền bằng giá trị
+    # thật gần nhất trước đó (ffill), cột nào chưa từng có giá trị
+    # thì dùng trung vị lịch sử của chính cột đó. Nếu vẫn còn cột
+    # trống hoàn toàn thì ẩn tín hiệu kèm lý do rõ ràng — tuyệt đối
+    # không để predict() ném lỗi NaN làm sập cả tab, và không tự
+    # bịa số thay cho chỉ báo chưa từng có dữ liệu.
+    signal_input_vector = None
+    filled_features = []
+    missing_features = []
+    if model_payload is not None:
+        _feature_cols = model_payload['feature_cols']
+        filled_features = [
+            col for col in _feature_cols if pd.isna(latest_row.get(col))
+        ]
+        _candidate = (
+            df[_feature_cols]
+            .ffill()
+            .fillna(df[_feature_cols].median(numeric_only=True))
+            .iloc[[-1]]
+        )
+        missing_features = [
+            col for col in _feature_cols
+            if pd.isna(_candidate.iloc[0][col])
+        ]
+        if not missing_features:
+            signal_input_vector = _candidate
+
+    if (
+        model_payload is not None
+        and data_health['status'] != 'error'
+        and signal_input_vector is not None
+    ):
         model = model_payload['model']
         feature_cols = model_payload['feature_cols']
-        input_vector = df.iloc[[-1]][feature_cols]
+        input_vector = signal_input_vector
 
         pred = model.predict(input_vector)[0]
         confidence = float(model.predict_proba(input_vector)[0][pred])
@@ -695,8 +944,17 @@ with tab1:
         st.caption(
             "Mô hình phân lớp 2 lớp: GIẢM nghĩa là dự báo giá đóng cửa "
             "phiên tới không cao hơn phiên này (giảm hoặc đi ngang; "
-            "đi ngang gần như không xảy ra với giá vàng)."
+            "đi ngang gần như không xảy ra với giá vàng). Tín hiệu chỉ "
+            "là thông tin tham khảo, không phải lời khuyên đầu tư."
         )
+        if filled_features:
+            st.caption(
+                "Lưu ý dữ liệu: phiên mới nhất chưa có "
+                + ", ".join(filled_features)
+                + " nên tín hiệu dùng giá trị thật gần nhất trước đó "
+                "của các chỉ báo này; hãy chờ dữ liệu phiên đầy đủ "
+                "để tín hiệu chính xác hơn."
+            )
         if return_is_baseline:
             st.metric(
                 "Giá đóng cửa ước tính phiên tới",
@@ -807,6 +1065,13 @@ with tab1:
                     "đang chạy, CHAT_API_URL đúng và GOLD_BOT_SECRET "
                     "khớp BOT_SECRET phía Chat."
                 )
+    elif model_payload is not None and missing_features:
+        st.error(
+            "Đã tạm ẩn tín hiệu vì dữ liệu hiện tại thiếu hoàn toàn "
+            "các chỉ báo: " + ", ".join(missing_features)
+            + ". Hãy cập nhật lại dữ liệu thị trường; ứng dụng không "
+            "tự bịa số thay cho chỉ báo chưa có dữ liệu."
+        )
     elif model_payload is not None:
         st.error("Đã tạm ẩn tín hiệu vì dữ liệu có lỗi kiểm tra. Hãy cập nhật dữ liệu rồi thử lại.")
     else:
@@ -1234,6 +1499,63 @@ with tab4:
             "giá giao dịch hoặc khuyến nghị đầu tư."
         )
 
+        # Nâng cấp 11/12/2026 — diễn biến premium SJC theo lịch sử
+        # CSV. Tỷ giá giữ cố định ở mức trực tiếp hiện tại (app
+        # không lưu lịch sử tỷ giá) nên đường này cho thấy SJC biến
+        # động tương đối so với vàng thế giới, không phải premium
+        # lịch sử theo tỷ giá từng ngày.
+        if sjc_frame is not None and not sjc_frame.empty:
+            premium_history = sjc_premium_history(
+                sjc_frame, df, float(fx_live["rate"])
+            )
+            if len(premium_history) >= 2:
+                st.html(
+                    '<div class="section-kicker">'
+                    "Chênh lệch SJC so với giá thế giới quy đổi"
+                    " · theo lịch sử báo giá</div>"
+                )
+                fig_premium = go.Figure()
+                fig_premium.add_trace(go.Scatter(
+                    x=premium_history["Date"],
+                    y=premium_history["premium_pct"],
+                    mode="lines+markers",
+                    name="Chênh lệch tương đối (%)",
+                    line=dict(color="#F2C14E", width=2.4),
+                    marker=dict(size=5, color="#FFD97A"),
+                    hovertemplate=(
+                        "%{x|%d/%m/%Y}<br>Chênh lệch: %{y:+.2f}%"
+                        "<extra></extra>"
+                    ),
+                ))
+                fig_premium.add_hline(
+                    y=0,
+                    line_dash="dash",
+                    line_color="rgba(148, 184, 220, 0.45)",
+                )
+                fig_premium.update_layout(
+                    xaxis_title="Ngày báo giá SJC",
+                    yaxis_title="Chênh lệch (%)",
+                    height=320,
+                    hovermode="x unified",
+                )
+                style_chart(fig_premium)
+                st.plotly_chart(
+                    fig_premium,
+                    width="stretch",
+                    key="sjc_premium_history_chart",
+                )
+                latest_premium = premium_history.iloc[-1]
+                st.caption(
+                    f"Điểm gần nhất {latest_premium['Date']:%d/%m/%Y}: "
+                    f"SJC giữa mua–bán {latest_premium['sjc_mid_vnd']:,.0f} ₫/lượng, "
+                    f"chênh {latest_premium['premium_vnd']:+,.0f} ₫ "
+                    f"({latest_premium['premium_pct']:+.2f}%) so với giá "
+                    "thế giới quy đổi. Toàn bộ đường dùng tỷ giá trực "
+                    "tiếp hiện tại giữ cố định và giá đóng cửa thế giới "
+                    "của phiên gần nhất không muộn hơn ngày báo giá; "
+                    "chưa gồm thuế/phí và không phải giá giao dịch."
+                )
+
     live_comparison_strip = (
         st.fragment(run_every=60)(_render_live_comparison)
         if hasattr(st, "fragment")
@@ -1571,22 +1893,59 @@ with tab3:
                     "Chưa có đủ phiên để chấm lợi suất/giá dự báo trong khoảng đã chọn. "
                     "Kết quả sẽ xuất hiện sau khi có giá đóng cửa phiên kế tiếp."
                 )
-            resolved_history = tracking['resolved_history']
-            resolved_history['Độ chính xác lũy kế (%)'] = (
-                resolved_history['predicted_direction']
-                .eq(resolved_history['actual_direction'])
-                .expanding()
-                .mean()
-                .mul(100)
+            # Nâng cấp 11/12/2026 — thêm độ chính xác lăn 20 dự báo
+            # gần nhất bên cạnh đường lũy kế: lũy kế cho thấy toàn
+            # bộ quá trình, đường lăn cho thấy phong độ gần đây có
+            # đang tốt lên hay xấu đi so với mốc tung đồng xu 50%.
+            accuracy_series = rolling_accuracy_series(
+                tracking['resolved_history'], window=20
             )
+            accuracy_long = accuracy_series.melt(
+                id_vars=['forecast_date'],
+                value_vars=[
+                    'cumulative_accuracy_pct',
+                    'rolling_accuracy_pct',
+                ],
+                var_name='Chuỗi',
+                value_name='Độ chính xác (%)',
+            )
+            accuracy_long['Chuỗi'] = accuracy_long['Chuỗi'].map({
+                'cumulative_accuracy_pct': 'Lũy kế từ đầu',
+                'rolling_accuracy_pct': 'Lăn 20 dự báo gần nhất',
+            })
             accuracy_chart = px.line(
-                resolved_history,
+                accuracy_long,
                 x='forecast_date',
-                y='Độ chính xác lũy kế (%)',
-                title='Độ chính xác lũy kế theo ngày dự báo',
+                y='Độ chính xác (%)',
+                color='Chuỗi',
+                title=(
+                    'Độ chính xác lũy kế và lăn 20 dự báo '
+                    'theo ngày dự báo'
+                ),
+                color_discrete_map={
+                    'Lũy kế từ đầu': '#7FB2E5',
+                    'Lăn 20 dự báo gần nhất': '#F2C14E',
+                },
             )
-            accuracy_chart.update_layout(height=320, yaxis_range=[0, 100])
+            accuracy_chart.add_hline(
+                y=50,
+                line_dash='dash',
+                line_color='rgba(148, 184, 220, 0.5)',
+                annotation_text='Mốc 50%',
+                annotation_position='bottom right',
+            )
+            accuracy_chart.update_layout(height=340, yaxis_range=[0, 100])
             style_chart(accuracy_chart)
+            if not accuracy_series.empty:
+                last_accuracy = accuracy_series.iloc[-1]
+                st.caption(
+                    f"Gần nhất: lũy kế "
+                    f"{last_accuracy['cumulative_accuracy_pct']:.1f}%, "
+                    f"lăn {int(last_accuracy['rolling_n'])} dự báo gần "
+                    f"nhất {last_accuracy['rolling_accuracy_pct']:.1f}%. "
+                    "Mẫu nhỏ nên đường lăn dao động mạnh; đây là kết quả "
+                    "đối chiếu quá khứ, không đảm bảo độ chính xác tương lai."
+                )
             st.plotly_chart(
                 accuracy_chart,
                 width="stretch",
